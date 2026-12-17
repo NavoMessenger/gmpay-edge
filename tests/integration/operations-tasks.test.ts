@@ -4,7 +4,10 @@ import {
 	type OperationsTask,
 	runOperationsTask,
 } from "#/features/operations/server/run-task";
-import { runTrackedTask } from "#/features/operations/server/task-runs";
+import {
+	expireTaskLeasesSql,
+	runTrackedTask,
+} from "#/features/operations/server/task-runs";
 import { applyMigrations } from "./migrations";
 
 describe("manual operations tasks", () => {
@@ -27,6 +30,45 @@ describe("manual operations tasks", () => {
 	});
 
 	afterAll(async () => miniflare.dispose());
+
+	it("keeps lease expiry reads independent of completed task history", async () => {
+		await db
+			.prepare(`WITH RECURSIVE seq(i) AS (
+			SELECT 1 UNION ALL SELECT i + 1 FROM seq WHERE i < 15000
+		)
+		INSERT INTO operation_task_runs (id, task, trigger, status, started_at, completed_at)
+		SELECT 'history-' || i, 'lease-cost', 'scheduled',
+			CASE WHEN i % 2 = 0 THEN 'failed' ELSE 'succeeded' END, i, i+1 FROM seq`)
+			.run();
+		const args = [2000000, 2000000, "lease-cost", 200000];
+		const plan = await db
+			.prepare(`EXPLAIN QUERY PLAN ${expireTaskLeasesSql}`)
+			.bind(...args)
+			.all<{ detail: string }>();
+		expect(plan.results.map((row) => row.detail).join(" ")).toContain(
+			"operation_task_runs_running_idx (task=? AND started_at<?)",
+		);
+		const expire = db.prepare(expireTaskLeasesSql).bind(...args);
+		const idle = await expire.run();
+		expect(idle.meta.changes).toBe(0);
+		expect(idle.meta.rows_read).toBeLessThan(10);
+		await db
+			.prepare(`INSERT INTO operation_task_runs (id, task, trigger, status, started_at) VALUES
+			('at-cutoff', 'lease-cost', 'scheduled', 'running', 200000),
+			('fresh', 'lease-cost', 'manual', 'running', 200001),
+			('unrelated', 'other-task', 'scheduled', 'running', 1)`)
+			.run();
+		const expired = await expire.run();
+		expect(expired.meta.changes).toBe(1);
+		expect(expired.meta.rows_read).toBeLessThan(10);
+		expect(
+			await db
+				.prepare(
+					"SELECT error_code FROM operation_task_runs WHERE id = 'at-cutoff'",
+				)
+				.first("error_code"),
+		).toBe("lease_expired");
+	});
 
 	it("routes only the selected bounded task and audits its structured result", async () => {
 		const expire = vi.fn().mockResolvedValue(2);

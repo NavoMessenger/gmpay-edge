@@ -13,7 +13,7 @@ EPay boundary adapter.
 
 Connect GitHub in Cloudflare Workers and select your repository and its `main` branch. Private repositories require access through the Cloudflare GitHub App. Use the repository root, `bun run build` as the Build command, and `wrangler deploy` as the Deploy command. Workers Builds sets `WORKERS_CI=1`, enabling resource preparation, remote D1 migrations, and resolved bindings in the build output.
 
-Source configuration does not retain account-specific D1/KV IDs. The build reuses resources with matching names, so confirm the target account and back up data before updating an existing payment instance. Independent instances require different Worker and resource names. Commit all SQL migrations, through `0014`. Apply `0014` before switching Workers so payment scans can use the paid-time index. The previous index remains available for rollback. After deployment, verify `/healthz`, login, queues, and a signed order with its callback. Keep the existing database for upgrades; use `/install` only for a new instance.
+Source configuration does not retain account-specific D1/KV IDs. The build reuses resources with matching names, so confirm the target account and back up data before updating an existing payment instance. Independent instances require different Worker and resource names. Commit all SQL migrations, through `0015` before switching Workers. Migration `0014` indexes paid orders by payment time. Migration `0015` limits task lease checks to running tasks. The previous index remains available for rollback. After deployment, verify `/healthz`, login, queues, and a signed order with its callback. Keep the existing database for upgrades; use `/install` only for a new instance.
 
 ### Deploy button
 

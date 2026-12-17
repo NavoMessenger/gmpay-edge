@@ -120,6 +120,9 @@ export const operationTaskRuns = sqliteTable(
 			table.task,
 			table.startedAt,
 		),
+		index("operation_task_runs_running_idx")
+			.on(table.task, table.startedAt, table.id)
+			.where(sql`${table.status} = 'running'`),
 		index("operation_task_runs_retention_idx")
 			.on(table.completedAt, table.id)
 			.where(sql`${table.status} IN ('succeeded', 'failed')`),

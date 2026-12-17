@@ -2,6 +2,12 @@ import { DomainError } from "#/lib/domain-error";
 
 const TASK_LEASE_MS = 30 * 60_000;
 
+// A task can have years of completed runs but only running rows hold leases.
+export const expireTaskLeasesSql = `UPDATE operation_task_runs INDEXED BY operation_task_runs_running_idx
+	SET status = 'failed', completed_at = ?, duration_ms = MAX(0, ? - started_at),
+		error_code = 'lease_expired'
+	WHERE task = ? AND status = 'running' AND started_at <= ?`;
+
 export class OperationTaskAlreadyRunningError extends DomainError {
 	constructor(
 		readonly task: string,
@@ -29,13 +35,7 @@ export async function runTrackedTask<T>(
 	const leaseCutoff = startedAt - TASK_LEASE_MS;
 	const [, claim] = await db.batch([
 		db
-			.prepare(
-				`UPDATE operation_task_runs
-				 SET status = 'failed', completed_at = ?,
-				 duration_ms = MAX(0, ? - started_at),
-				 error_code = 'lease_expired'
-				 WHERE task = ? AND status = 'running' AND started_at <= ?`,
-			)
+			.prepare(expireTaskLeasesSql)
 			.bind(startedAt, startedAt, input.task, leaseCutoff),
 		db
 			.prepare(
@@ -43,7 +43,8 @@ export async function runTrackedTask<T>(
 			(id, task, trigger, schedule, status, started_at)
 			SELECT ?, ?, ?, ?, 'running', ?
 			WHERE NOT EXISTS (
-			 SELECT 1 FROM operation_task_runs WHERE task = ? AND status = 'running'
+			 SELECT 1 FROM operation_task_runs INDEXED BY operation_task_runs_running_idx
+			 WHERE task = ? AND status = 'running'
 			 AND started_at > ?
 			)`,
 			)
@@ -60,7 +61,7 @@ export async function runTrackedTask<T>(
 	if ((claim?.meta.changes ?? 0) !== 1) {
 		const active = await db
 			.prepare(
-				`SELECT id FROM operation_task_runs
+				`SELECT id FROM operation_task_runs INDEXED BY operation_task_runs_running_idx
 				 WHERE task = ? AND status = 'running' AND started_at > ?
 				 ORDER BY started_at DESC, id DESC LIMIT 1`,
 			)

@@ -12,7 +12,7 @@
 
 在 Cloudflare Workers 中连接 GitHub 并选择自己的仓库和 `main` 分支；私有仓库需要授权 Cloudflare GitHub App 访问。根目录保持仓库根目录，Build command 使用 `bun run build`，Deploy command 使用 `wrangler deploy`。Workers Builds 的 `WORKERS_CI=1` 会启用资源准备、远端 D1 migration 和构建产物绑定解析。
 
-源码配置不保存账号专属的 D1/KV ID。构建会复用同名资源，因此连接已有支付实例时，先确认目标账号并备份数据；独立实例必须使用不同的 Worker 和资源名称。更新版本时提交全部 SQL migration，本版包含至 `0014` 的全部迁移。切换 Worker 前应用 `0014`，让支付扫描使用支付时间索引。旧索引保留以便回滚。部署后验证 `/healthz`、登录、队列和一笔签名订单及回调；已有实例保留原数据库，首次安装才访问 `/install`。
+源码配置不保存账号专属的 D1/KV ID。构建会复用同名资源，因此连接已有支付实例时，先确认目标账号并备份数据；独立实例必须使用不同的 Worker 和资源名称。更新版本时提交全部 SQL migration，切换 Worker 前应用至 `0015` 的全部迁移。`0014` 为支付扫描增加支付时间索引，`0015` 让租约检查只查询运行中的任务。旧索引保留以便回滚。部署后验证 `/healthz`、登录、队列和一笔签名订单及回调；已有实例保留原数据库，首次安装才访问 `/install`。
 
 ### 一键部署
 
