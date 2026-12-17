@@ -25,6 +25,7 @@ import {
 } from "#/features/webhooks/server/outbox";
 import { DomainError } from "#/lib/domain-error";
 import { loadOperationalSettings } from "#/server/operational-settings";
+import { paymentScanBatchSql, paymentScanDueSql } from "./payment-scan";
 
 type MaintenanceDependencies = {
 	expire: typeof expireOrders;
@@ -355,20 +356,7 @@ async function loadDueMaintenanceWork(
 			  WHERE released_at IS NULL AND expires_at <= ? LIMIT 1)
 			  OR EXISTS(SELECT 1 FROM rate_limit_counters INDEXED BY rate_limit_counters_expires_idx WHERE expires_at <= ? LIMIT 1)
 			  OR EXISTS(SELECT 1 FROM idempotency_keys INDEXED BY idempotency_keys_expires_idx WHERE expires_at <= ? LIMIT 1)) AS frequent_cleanup,
-			 EXISTS(SELECT 1 FROM orders o INDEXED BY orders_payment_scan_idx
-			  JOIN order_payment_snapshots ops ON ops.order_id = o.id
-			  LEFT JOIN payment_ingresses source
-			   ON source.network = ops.rail_code AND source.provider = 'alchemy'
-			   AND source.enabled = 1 AND source.mode = 'active'
-			  WHERE o.status IN ('pending','confirming','partially_paid','paid','overpaid')
-			  AND ((o.status IN ('pending','confirming','partially_paid') AND o.expires_at > ?)
-			   OR (o.status IN ('paid','overpaid') AND o.paid_at >= ?
-			    AND EXISTS(SELECT 1 FROM order_payments op
-			     WHERE op.order_id = o.id AND op.status IN ('detected','confirming')))
-			   )
-			  AND (o.last_payment_scan_at IS NULL OR o.last_payment_scan_at <= CASE
-			   WHEN source.id IS NOT NULL AND source.health_status = 'healthy' THEN ?
-			   ELSE ? END) LIMIT 1) AS payment_scan`,
+			 EXISTS(${paymentScanDueSql}) AS payment_scan`,
 		)
 		.bind(
 			now,
@@ -894,25 +882,7 @@ async function enqueuePaymentScans(
 	const monitorSince = now - reorgMonitorMs;
 	const defaultScanBefore = now - paymentScanIntervalMs;
 	const webhookRecoveryBefore = now - webhookRecoveryIntervalMs;
-	const activeOrders = await env.DB.prepare(
-		`SELECT o.id, ops.receiving_method_id
-		 FROM orders o INDEXED BY orders_payment_scan_idx
-		 CROSS JOIN order_payment_snapshots ops ON ops.order_id = o.id
-		 LEFT JOIN payment_ingresses source
-		  ON source.network = ops.rail_code AND source.provider = 'alchemy'
-		  AND source.enabled = 1 AND source.mode = 'active'
-		 WHERE o.status IN ('pending','confirming','partially_paid','paid','overpaid')
-		 AND (
-		  (o.status IN ('pending','confirming','partially_paid') AND o.expires_at > ?)
-		  OR (o.status IN ('paid','overpaid') AND o.paid_at >= ?
-		   AND EXISTS(SELECT 1 FROM order_payments op
-		    WHERE op.order_id = o.id AND op.status IN ('detected','confirming')))
-		 )
-		 AND (o.last_payment_scan_at IS NULL OR o.last_payment_scan_at <= CASE
-		  WHEN source.id IS NOT NULL AND source.health_status = 'healthy' THEN ?
-		  ELSE ? END)
-		 ORDER BY o.last_payment_scan_at ASC, o.created_at ASC, o.rowid ASC LIMIT ?`,
-	)
+	const activeOrders = await env.DB.prepare(paymentScanBatchSql)
 		.bind(
 			now,
 			monitorSince,

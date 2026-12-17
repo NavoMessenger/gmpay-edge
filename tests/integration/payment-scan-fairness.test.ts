@@ -6,6 +6,10 @@ import {
 	scanTransactions,
 } from "#/server/queue";
 import { runMaintenance } from "#/server/scheduled";
+import {
+	paymentScanBatchSql,
+	paymentScanDueSql,
+} from "#/server/scheduled/payment-scan";
 import { MockTronAdapter } from "../fixtures/mock-tron-adapter";
 import { applyMigrations } from "./migrations";
 
@@ -324,6 +328,38 @@ describe("payment scan scheduling fairness", () => {
 				sendBatch.mock.calls.flatMap(([messages]) => messages),
 			).map((message) => message.orderId),
 		).toEqual(["order-recent-paid-unsettled"]);
+	});
+
+	it("bounds idle reads and preserves global batch order at both time boundaries", async () => {
+		await db.batch([
+			db.prepare("UPDATE orders SET status = 'expired'"),
+			db.prepare(`WITH RECURSIVE seq(i) AS (
+				SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i < 5000
+			)
+			INSERT INTO orders (id, external_order_id, status, amount_minor, currency,
+				currency_decimals, received_amount_units, expires_at, paid_at, created_at, updated_at)
+			SELECT 'hist-' || i, 'hist-' || i, 'paid', '100', 'USD', 2, '100', 1, i, i, i FROM seq`),
+			db.prepare(`UPDATE orders SET status = 'overpaid', paid_at = 5000,
+				last_payment_scan_at = NULL, created_at = 1 WHERE id = 'order-a'`),
+			db.prepare(`UPDATE orders SET status = 'pending', expires_at = 10000,
+				last_payment_scan_at = NULL, created_at = 2 WHERE id = 'order-b'`),
+			db.prepare(`INSERT INTO order_payments
+				(id, order_id, transaction_id, amount_units, status, detected_at)
+				VALUES ('boundary', 'order-a', 'boundary', '1', 'detected', 5000)`),
+		]);
+		const due = db.prepare(`SELECT EXISTS(${paymentScanDueSql}) AS due`);
+		const batch = db.prepare(paymentScanBatchSql);
+		const idle = await due.bind(10000, 5001, 0, 0).all();
+		expect(idle.results).toEqual([{ due: 0 }]);
+		expect(idle.meta.rows_read).toBeLessThan(20);
+		const empty = await batch.bind(10000, 5001, 0, 0, 10).all();
+		expect(empty.results).toEqual([]);
+		expect(empty.meta.rows_read).toBeLessThan(20);
+		expect(await due.bind(10000, 5000, 0, 0).first("due")).toBe(1);
+		const active = await batch.bind(9999, 5000, 0, 0, 2).all<{ id: string }>();
+		expect(active.results.map((row) => row.id)).toEqual(["order-a", "order-b"]);
+		expect(active.meta.rows_read).toBeLessThan(40);
+		expect(await batch.bind(9999, 5000, 0, 0, 1).first("id")).toBe("order-a");
 	});
 });
 

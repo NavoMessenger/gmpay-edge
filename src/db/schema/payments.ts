@@ -297,6 +297,9 @@ export const orders = sqliteTable(
 			.where(
 				sql`${table.status} IN ('pending', 'confirming', 'partially_paid')`,
 			),
+		index("orders_paid_monitor_idx")
+			.on(table.paidAt, table.id)
+			.where(sql`${table.status} IN ('paid', 'overpaid')`),
 		index("orders_payment_scan_idx")
 			.on(table.lastPaymentScanAt, table.createdAt, table.id)
 			.where(

@@ -1,6 +1,10 @@
 import { Miniflare } from "miniflare";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+	paymentScanBatchSql,
+	paymentScanDueSql,
+} from "#/server/scheduled/payment-scan";
+import {
 	createDatastoreCounters,
 	instrumentD1,
 } from "../helpers/datastore-counters";
@@ -58,7 +62,7 @@ describe("hot list query plans", () => {
 		expect(details).not.toContain("USE TEMP B-TREE");
 	});
 
-	it("uses stable indexes for review, webhook, audit, and scan lists", async () => {
+	it("uses stable indexes for review, webhook, and audit lists", async () => {
 		const review = await explain(
 			db,
 			`SELECT pr.id
@@ -81,20 +85,6 @@ describe("hot list query plans", () => {
 			`SELECT al.id FROM audit_logs al
 			 ORDER BY al.created_at DESC, al.id DESC LIMIT 25`,
 		);
-		const scans = await explain(
-			db,
-			`SELECT o.id
-			 FROM orders o INDEXED BY orders_payment_scan_idx
-			 CROSS JOIN order_payment_snapshots ops ON ops.order_id = o.id
-				 WHERE o.status IN ('pending','confirming','partially_paid','paid','overpaid')
-			 AND ((o.status IN ('pending','confirming','partially_paid') AND o.expires_at > 0)
-			  OR (o.status IN ('paid','overpaid') AND o.paid_at >= 0
-			   AND EXISTS(SELECT 1 FROM order_payments op
-			    WHERE op.order_id = o.id AND op.status IN ('detected','confirming')))
-				 )
-			 ORDER BY o.last_payment_scan_at, o.created_at, o.id LIMIT 100`,
-		);
-
 		expect(review).toContain("SCAN pr USING INDEX payment_reviews_list_idx");
 		expect(webhook).toContain(
 			"SCAN d USING INDEX webhook_deliveries_created_idx",
@@ -102,12 +92,18 @@ describe("hot list query plans", () => {
 		expect(audit).toContain(
 			"SCAN al USING COVERING INDEX audit_logs_created_idx",
 		);
-		expect(scans).toContain("SCAN o USING INDEX orders_payment_scan_idx");
-		expect(scans).toContain(
-			"SEARCH op USING INDEX order_payments_order_idx (order_id=?)",
-		);
-		for (const details of [review, webhook, audit, scans])
+		for (const details of [review, webhook, audit])
 			expect(details).not.toContain("USE TEMP B-TREE");
+	});
+
+	it("seeks both time windows for payment checks and batches", async () => {
+		for (const query of [paymentScanDueSql, paymentScanBatchSql]) {
+			const plan = await explain(db, query.replaceAll("?", "100"));
+			expect(plan).toContain("orders_expiration_idx (expires_at>?)");
+			expect(plan).toContain("orders_paid_monitor_idx (paid_at>?)");
+			expect(plan).toContain("order_payments_order_idx (order_id=?)");
+			expect(plan).not.toContain("SCAN orders");
+		}
 	});
 
 	it("scans only active webhook outbox rows in delivery order", async () => {
